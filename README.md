@@ -3,7 +3,7 @@
 
 A lightweight, self-contained, local Retrieval-Augmented Generation (RAG) CLI tool for querying the **Apple App Store Review & Submission Guidelines** (Sections 1–5) using pure Python—no external vector databases, API keys, or third-party dependencies required.
 
-> **About This Project:** This is my first step into learning RAG fundamentals from scratch and building a real-time document retrieval model. I actively encourage feedback, suggestions, and more detailed solutions from the community!
+> **About This Project:** This is my first RAG model for the requirement of a startup company and also first step into learning RAG fundamentals from scratch and building a real-time document retrieval model . I actively encourage feedback, suggestions, and more detailed solutions from the community!
 
 ## Features
 
