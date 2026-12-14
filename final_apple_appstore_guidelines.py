@@ -1,3 +1,7 @@
+import sys
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 import math
 import re
 from collections import Counter
@@ -351,28 +355,260 @@ def load_and_chunk_guidelines(markdown_text: str = GUIDELINES_CONTENT):
     return chunks
 
 
-def ask_rag(query: str, kb, top_k: int = 2, threshold: float = 0.25):
+RULE_ID_PATTERN = re.compile(r"\b(\d+\.\d+(?:\.\d+)?(?:\([a-z0-9ivx]+\))?)\b", re.IGNORECASE)
+OMITTED_QUERY_TERMS = {"omitted", "intentionally omitted", "missing section"}
+
+
+def extract_rule_ids(query: str) -> list[str]:
+    return [m.group(1).lower() for m in RULE_ID_PATTERN.finditer(query)]
+
+
+def extract_chunk_rule_id(chunk_text: str) -> str:
+    m = re.search(r"\bRule\s+(\d+\.\d+(?:\.\d+)?(?:\([a-z0-9ivx]+\))?)\b", chunk_text, re.IGNORECASE)
+    return m.group(1).lower() if m else ""
+
+
+def is_citation_only_query(query: str, rule_ids: list[str]) -> bool:
+    if not rule_ids:
+        return False
+    cleaned = query.lower()
+    for rid in rule_ids:
+        cleaned = re.sub(rf"\b{re.escape(rid)}\b", " ", cleaned)
+    tokens = [
+        stem(w)
+        for w in re.findall(r"[A-Za-z0-9]+", normalize_query(cleaned))
+        if w.lower() not in STOPWORDS and len(w) > 1
+    ]
+    return len(tokens) == 0
+
+
+def compute_semantic_score(query: str, q_vec: Counter, item: dict) -> float:
+    base = cosine_sim(q_vec, item["vector"])
+    if base == 0.0:
+        return 0.0
+    norm_q_tokens = {
+        stem(w)
+        for w in re.findall(r"[A-Za-z0-9]+", normalize_query(query))
+        if w.lower() not in STOPWORDS and len(w) > 2
+    }
+    chunk_tokens = set(item["vector"].keys())
+    overlap = len(norm_q_tokens & chunk_tokens)
+    boost = min(0.08, overlap * 0.015)
+    return round(min(1.0, base + boost), 3)
+
+
+GREETING_WORDS = {
+    "hi", "hello", "hey", "greetings", "good", "morning", "afternoon", "evening",
+    "ok", "okay", "sure", "got", "it", "bye", "goodbye", "cheers"
+}
+GRATITUDE_WORDS = {
+    "thanks", "thank", "thx", "ty", "awesome", "great", "nice", "cool", "perfect",
+    "helpful", "appreciate", "appreciated", "much", "so", "very", "for", "helping",
+    "help", "you", "your"
+}
+WELLBEING_EXTRA_WORDS = {
+    "how", "are", "is", "it", "going", "doing", "everything", "alright", "allright",
+    "what's", "whats", "up", "sup", "r", "u"
+}
+WELLBEING_PHRASES = (
+    "how are you",
+    "how you doing",
+    "how r u",
+    "how u doing",
+    "how is it going",
+    "hows it going",
+    "how's it going",
+    "is everything alright",
+    "is everything allright",
+    "everything alright",
+    "everything allright",
+    "you doing well",
+    "what's up",
+    "whats up",
+    "sup",
+)
+CHITCHAT_WORDS = GREETING_WORDS | GRATITUDE_WORDS
+
+
+def classify_chitchat(query: str) -> str | None:
+    q_clean = re.sub(r"[^\w\s']", " ", query.lower()).strip()
+    if not q_clean or extract_rule_ids(query):
+        return None
+
+    if any(re.search(rf"\b{re.escape(p)}\b", q_clean) for p in WELLBEING_PHRASES):
+        tokens = re.findall(r"[a-z0-9']+", q_clean)
+        allowed = CHITCHAT_WORDS | WELLBEING_EXTRA_WORDS
+        if all(t in allowed for t in tokens):
+            return "wellbeing"
+
+    tokens = re.findall(r"[A-Za-z0-9]+", query.lower())
+    if not all(t in CHITCHAT_WORDS for t in tokens):
+        return None
+    if any(t in {"thanks", "thank", "thx", "ty", "appreciate", "appreciated", "helping"} for t in tokens):
+        return "gratitude"
+    return "greeting"
+
+
+def retrieve_and_generate(query: str, kb, top_k: int = 3, threshold: float = 0.25) -> dict:
+    """
+    Intent-aware RAG retrieval & generation:
+    - Pure conversational chitchat -> friendly acknowledgment without retrieval.
+    - Citation-only query -> returns rules matching the requested rule ID(s).
+    - Rule ID + descriptive text where rule ID conflicts with top text matches ->
+      asks user to cross-check citation vs. sentence/topic.
+    - Otherwise -> focuses on text/topic similarity, filters "Intentionally Omitted"
+      unless asked, and returns matching chunks.
+    """
+    chitchat_type = classify_chitchat(query)
+    if chitchat_type == "wellbeing":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": "Doing well, thanks for asking! 😉 Ask me anything about the Apple App Store Review Guidelines.",
+        }
+    if chitchat_type == "greeting":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": "Hello! Ask me about any rule, citation, or topic in the Apple App Store Review Guidelines.",
+        }
+    if chitchat_type == "gratitude":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": "You're welcome! Let me know if you have any other questions about the Apple App Store Review Guidelines.",
+        }
+
     norm_q = normalize_query(query)
     if any(kw in norm_q for kw in OTHER_PLATFORM_KEYWORDS):
-        print("\nRETRIEVER -> Best Similarity Score: 0.0 (Blocked: Platform mismatch)")
-        print("GENERATOR -> 'This knowledge base only covers Apple App Store Guidelines, not Google Play Store.'\n")
-        return
+        return {
+            "mode": "blocked_platform",
+            "best_score": 0.0,
+            "blocked": True,
+            "retrieved_chunks": [],
+            "answer": "This knowledge base only covers Apple App Store Guidelines, not Google Play Store.",
+        }
 
+    rule_ids = extract_rule_ids(query)
+    q_lower = query.lower()
+    wants_omitted = any(term in q_lower for term in OMITTED_QUERY_TERMS)
+
+    # Case 1: User asked specifically for citation/rule ID(s) only
+    if rule_ids and is_citation_only_query(query, rule_ids):
+        matched = []
+        for item in kb:
+            cid = extract_chunk_rule_id(item["text"])
+            if not cid:
+                continue
+            if any(cid == rid or cid.startswith(rid + "(") or cid.startswith(rid + ".") for rid in rule_ids):
+                matched.append({"score": 1.0, "text": item["text"]})
+
+        if not matched:
+            return {
+                "mode": "citation_not_found",
+                "best_score": 0.0,
+                "blocked": False,
+                "retrieved_chunks": [],
+                "answer": f"No guideline found for citation {', '.join(rule_ids)} in Apple App Store Guidelines.",
+            }
+
+        lines = "\n".join(f"- {m['text']}" for m in matched[: max(top_k, len(matched))])
+        return {
+            "mode": "citation_lookup",
+            "best_score": 1.0,
+            "blocked": False,
+            "retrieved_chunks": matched,
+            "answer": f"Based on Apple Guidelines (Citation match):\n{lines}",
+        }
+
+    # Score chunks by text/topic similarity
     q_vec = text_to_vec(query)
-    scored = [(cosine_sim(q_vec, item["vector"]), item) for item in kb]
+    scored = [(compute_semantic_score(query, q_vec, item), item) for item in kb]
     scored.sort(key=lambda x: x[0], reverse=True)
 
-    best_score = scored[0][0] if scored else 0.0
-    top_results = [(score, item) for score, item in scored[:top_k] if score >= threshold]
+    filtered_scored = [
+        (score, item)
+        for score, item in scored
+        if wants_omitted or "intentionally omitted" not in item["text"].lower()
+    ]
 
-    print(f"\nRETRIEVER -> Best Similarity Score: {best_score} (Threshold: {threshold})")
+    best_score = filtered_scored[0][0] if filtered_scored else 0.0
+    top_results = [(score, item) for score, item in filtered_scored[:top_k] if score >= threshold]
+
+    # Case 2: Query includes a rule ID AND descriptive text, check if rule ID aligns with top text matches
+    if rule_ids and top_results:
+        top_ids = {extract_chunk_rule_id(item["text"]) for _, item in top_results}
+        rule_matches_top = any(
+            tid == rid or tid.startswith(rid + "(") or tid.startswith(rid + ".")
+            for rid in rule_ids
+            for tid in top_ids
+            if tid
+        )
+        if not rule_matches_top:
+            suggested = "\n".join(f"- {item['text']}" for _, item in top_results[:2])
+            return {
+                "mode": "citation_mismatch",
+                "best_score": best_score,
+                "blocked": False,
+                "retrieved_chunks": [{"score": s, "text": it["text"]} for s, it in top_results],
+                "answer": (
+                    f"Can you please cross-check your citation ({', '.join(rule_ids)})? "
+                    f"Your citation and the topic/sentence you described do not appear to match the same rule.\n"
+                    f"Closest text matches found:\n{suggested}\n"
+                    f"Please reply with either only the citation number (e.g., 4.2.3) or only the topic text so I can match it cleanly."
+                ),
+            }
+
     if not top_results:
-        print("GENERATOR -> 'Information not found in Apple App Store Guidelines.' (Hallucination Prevented!)\n")
-        return
+        return {
+            "mode": "no_match",
+            "best_score": best_score,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": "Information not found in Apple App Store Guidelines.",
+        }
 
-    for idx, (score, res) in enumerate(top_results, 1):
-        print(f"  Chunk {idx} (score={score}): {res['text']}")
-    print(f"\nGENERATOR -> Based on Apple Guidelines: {top_results[0][1]['text']}\n")
+    retrieved_chunks = [{"score": score, "text": item["text"]} for score, item in top_results]
+    combined_lines = "\n".join(f"- {item['text']}" for _, item in top_results)
+    answer = f"Based on Apple Guidelines:\n{combined_lines}"
+
+    return {
+        "mode": "text_match",
+        "best_score": best_score,
+        "blocked": False,
+        "retrieved_chunks": retrieved_chunks,
+        "answer": answer,
+    }
+
+
+def ask_rag(query: str, kb, top_k: int = 3, threshold: float = 0.25) -> dict:
+    result = retrieve_and_generate(query, kb, top_k=top_k, threshold=threshold)
+
+    if result["mode"] == "chitchat":
+        print("\nROUTER -> Conversational intent detected (Retrieval skipped)")
+        print(f"GENERATOR -> {result['answer']}\n")
+        return result
+
+    if result["blocked"]:
+        print("\nRETRIEVER -> Best Similarity Score: 0.0 (Blocked: Platform mismatch)")
+        print(f"GENERATOR -> '{result['answer']}'\n")
+        return result
+
+    print(f"\nRETRIEVER -> Best Similarity Score: {result['best_score']} (Threshold: {threshold}) [mode={result['mode']}]")
+    if not result["retrieved_chunks"] and result["mode"] in ("no_match", "citation_not_found"):
+        print(f"GENERATOR -> '{result['answer']}' (Hallucination Prevented!)\n")
+        return result
+
+    for idx, chunk in enumerate(result["retrieved_chunks"], 1):
+        print(f"  Chunk {idx} (score={chunk['score']}): {chunk['text']}")
+    print(f"\nGENERATOR -> {result['answer']}\n")
+    return result
 
 
 if __name__ == "__main__":
