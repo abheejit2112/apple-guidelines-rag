@@ -399,8 +399,50 @@ def compute_semantic_score(query: str, q_vec: Counter, item: dict) -> float:
 
 GREETING_WORDS = {
     "hi", "hello", "hey", "greetings", "good", "morning", "afternoon", "evening",
-    "ok", "okay", "sure", "got", "it", "bye", "goodbye", "cheers"
+    "ok", "okay", "sure", "got", "it", "fine", "alright", "allright"
 }
+FAREWELL_WORDS = {
+    "bye", "bbye", "byebye", "goodbye", "goodbyes", "cya", "cyu", "ttyl", "tc",
+    "see", "you", "u", "ya", "later", "soon", "tomorrow", "around", "next", "time",
+    "take", "care", "cheers", "peace", "out", "catch", "talk", "speak", "chat",
+    "buddy", "bro", "dude", "mate", "friend", "man", "guys", "team",
+    "have", "a", "an", "nice", "good", "great", "wonderful", "safe",
+    "day", "night", "goodnight", "evening", "weekend", "week", "rest", "of", "your",
+    "until", "till", "then", "signing", "off", "logging", "done", "for", "today", "now"
+}
+FAREWELL_TRIGGERS = {
+    "bye", "bbye", "byebye", "goodbye", "goodbyes", "cya", "cyu", "ttyl", "tc",
+    "later", "soon", "cheers", "goodnight"
+}
+FAREWELL_PHRASES = (
+    "see you",
+    "see u",
+    "see ya",
+    "catch you",
+    "catch u",
+    "catch ya",
+    "talk to you",
+    "talk to u",
+    "talk soon",
+    "talk later",
+    "speak soon",
+    "speak later",
+    "take care",
+    "peace out",
+    "have a good",
+    "have a nice",
+    "have a great",
+    "have a wonderful",
+    "good night",
+    "until next time",
+    "till next time",
+    "signing off",
+    "logging off",
+    "done for today",
+    "that's all",
+    "thats all",
+    "all good now",
+)
 GRATITUDE_WORDS = {
     "thanks", "thank", "thx", "ty", "awesome", "great", "nice", "cool", "perfect",
     "helpful", "appreciate", "appreciated", "much", "so", "very", "for", "helping",
@@ -427,13 +469,112 @@ WELLBEING_PHRASES = (
     "whats up",
     "sup",
 )
-CHITCHAT_WORDS = GREETING_WORDS | GRATITUDE_WORDS
+USER_UNWELL_EXTRA_WORDS = {
+    "i", "im", "i'm", "am", "not", "feeling", "feel", "well", "sick", "ill",
+    "unwell", "under", "the", "weather", "headache", "fever", "tired", "exhausted",
+    "so", "very", "really", "pretty", "today", "right", "now"
+}
+USER_UNWELL_PHRASES = (
+    "not feeling well",
+    "not well",
+    "feeling sick",
+    "feel sick",
+    "feeling unwell",
+    "feel unwell",
+    "feeling ill",
+    "feel ill",
+    "i am sick",
+    "im sick",
+    "i'm sick",
+    "under the weather",
+)
+USER_SAD_EXTRA_WORDS = {
+    "i", "im", "i'm", "am", "my", "mood", "is", "not", "good", "bad", "sad",
+    "down", "low", "upset", "blue", "blues", "depressed", "annoyed", "frustrated",
+    "off", "today", "right", "now", "so", "very", "really", "feeling", "feel"
+}
+USER_SAD_PHRASES = (
+    "i m sad",
+    "im sad",
+    "i'm sad",
+    "i am sad",
+    "feeling sad",
+    "feel sad",
+    "my mood is not good",
+    "mood is not good",
+    "mood not good",
+    "mood is bad",
+    "mood is down",
+    "mood is low",
+    "feeling down",
+    "feel down",
+    "feeling low",
+    "feel low",
+    "feeling upset",
+    "feel upset",
+)
+USER_TIRED_SLEEPY_EXTRA_WORDS = {
+    "i", "im", "i'm", "am", "feeling", "feel", "tired", "exhausted", "sleepy",
+    "drowsy", "drained", "burnt", "burned", "out", "fatigued", "yawning", "half",
+    "asleep", "so", "very", "really", "pretty", "super", "dead", "today", "right", "now"
+}
+USER_TIRED_SLEEPY_PHRASES = (
+    "feeling tired",
+    "feel tired",
+    "i am tired",
+    "im tired",
+    "i'm tired",
+    "i m tired",
+    "so tired",
+    "very tired",
+    "feeling exhausted",
+    "feel exhausted",
+    "i am exhausted",
+    "im exhausted",
+    "i'm exhausted",
+    "i m exhausted",
+    "feeling drained",
+    "feel drained",
+    "burnt out",
+    "burned out",
+    "feeling sleepy",
+    "feel sleepy",
+    "i am sleepy",
+    "im sleepy",
+    "i'm sleepy",
+    "i m sleepy",
+    "so sleepy",
+    "very sleepy",
+    "feeling drowsy",
+    "feel drowsy",
+    "half asleep",
+)
+CHITCHAT_WORDS = GREETING_WORDS | FAREWELL_WORDS | GRATITUDE_WORDS
 
 
 def classify_chitchat(query: str) -> str | None:
     q_clean = re.sub(r"[^\w\s']", " ", query.lower()).strip()
     if not q_clean or extract_rule_ids(query):
         return None
+
+    # Check user-unwell phrases first so "not well" doesn't collide with bot wellbeing
+    if any(re.search(rf"\b{re.escape(p)}\b", q_clean) for p in USER_UNWELL_PHRASES):
+        tokens = re.findall(r"[a-z0-9']+", q_clean)
+        allowed = CHITCHAT_WORDS | USER_UNWELL_EXTRA_WORDS | {"m", "s", "re", "ve"}
+        if all(t in allowed for t in tokens):
+            return "user_unwell"
+
+    if any(re.search(rf"\b{re.escape(p)}\b", q_clean) for p in USER_TIRED_SLEEPY_PHRASES):
+        tokens = re.findall(r"[a-z0-9']+", q_clean)
+        allowed = CHITCHAT_WORDS | USER_TIRED_SLEEPY_EXTRA_WORDS | {"m", "s", "re", "ve"}
+        if all(t in allowed for t in tokens):
+            return "user_tired_sleepy"
+
+    if any(re.search(rf"\b{re.escape(p)}\b", q_clean) for p in USER_SAD_PHRASES):
+        tokens = re.findall(r"[a-z0-9']+", q_clean)
+        allowed = CHITCHAT_WORDS | USER_SAD_EXTRA_WORDS | {"m", "s", "re", "ve"}
+        if all(t in allowed for t in tokens):
+            return "user_sad"
 
     if any(re.search(rf"\b{re.escape(p)}\b", q_clean) for p in WELLBEING_PHRASES):
         tokens = re.findall(r"[a-z0-9']+", q_clean)
@@ -444,8 +585,15 @@ def classify_chitchat(query: str) -> str | None:
     tokens = re.findall(r"[A-Za-z0-9]+", query.lower())
     if not all(t in CHITCHAT_WORDS for t in tokens):
         return None
+
+    if any(t in FAREWELL_TRIGGERS for t in tokens) or any(
+        re.search(rf"\b{re.escape(p)}\b", q_clean) for p in FAREWELL_PHRASES
+    ):
+        return "farewell"
+
     if any(t in {"thanks", "thank", "thx", "ty", "appreciate", "appreciated", "helping"} for t in tokens):
         return "gratitude"
+
     return "greeting"
 
 
@@ -460,13 +608,47 @@ def retrieve_and_generate(query: str, kb, top_k: int = 3, threshold: float = 0.2
       unless asked, and returns matching chunks.
     """
     chitchat_type = classify_chitchat(query)
+    if chitchat_type == "user_unwell":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": (
+                "Oh great, I'm an Apple App Store Guidelines bot, not a doctor. "
+                "If it's an actual medical emergency, dial 108 or 112 for an ambulance in India—otherwise go drink some water, "
+                "rest up, and come back when your brain isn't running on 1% battery. 😏"
+            ),
+        }
+    if chitchat_type == "user_tired_sleepy":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": (
+                "Congratulations, your human background tasks just got suspended by Low Power Mode. "
+                "Go grab a coffee or take a nap—submitting code half-asleep is a fast way to get rejected. 😏"
+            ),
+        }
+    if chitchat_type == "user_sad":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": (
+                "Oh no, tragic—sadly Apple hasn't added a 'fix my mood' API to StoreKit yet. "
+                "Take a breather, grab a snack, and come back when you're ready to argue with App Store guidelines again. 😏"
+            ),
+        }
     if chitchat_type == "wellbeing":
         return {
             "mode": "chitchat",
             "best_score": 0.0,
             "blocked": False,
             "retrieved_chunks": [],
-            "answer": "Doing well, thanks for asking! 😉 Ask me anything about the Apple App Store Review Guidelines.",
+            "answer": "Doing well, thanks for asking! So How you Doing ? 😏 Dont ask me anything else, I know onlye App Store Review Guidelines.",
         }
     if chitchat_type == "greeting":
         return {
@@ -475,6 +657,14 @@ def retrieve_and_generate(query: str, kb, top_k: int = 3, threshold: float = 0.2
             "blocked": False,
             "retrieved_chunks": [],
             "answer": "Hello! Ask me about any rule, citation, or topic in the Apple App Store Review Guidelines.",
+        }
+    if chitchat_type == "farewell":
+        return {
+            "mode": "chitchat",
+            "best_score": 0.0,
+            "blocked": False,
+            "retrieved_chunks": [],
+            "answer": "Goodbye! Good luck with your App Store review, and feel free to reach out anytime.",
         }
     if chitchat_type == "gratitude":
         return {
